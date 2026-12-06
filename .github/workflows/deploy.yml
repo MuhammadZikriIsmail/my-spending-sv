@@ -60,4 +60,4 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy .svelte-kit/cloudflare --project-name=my-spending-sv --branch=main
+          command: pages deploy .svelte-kit/cloudflare --project-name=my-spending-sv --branch=production
