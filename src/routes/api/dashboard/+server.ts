@@ -1,52 +1,12 @@
 import { json, error } from '@sveltejs/kit';
 import { setupDB, userByPhone } from '$lib/server/db';
+import {
+  extractMonthKeyFromRule,
+  parseBudgetRule,
+  toMonthKey,
+  type ParsedBudget,
+} from '$lib/budget';
 import type { RequestHandler } from './$types';
-
-interface ParsedBudgetCategory {
-  name: string;
-  total: number;
-}
-
-interface ParsedBudget {
-  total: number;
-  categories: ParsedBudgetCategory[];
-}
-
-function parseBudgetRule(raw: string | null | undefined): ParsedBudget | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    const b = parsed?.budget ?? parsed;
-    if (!b || typeof b !== 'object') return null;
-
-    if (Array.isArray(b)) {
-      const categories: ParsedBudgetCategory[] = b.map((cat: any) => ({
-        name: String(cat?.name || 'General'),
-        total: Number(cat?.total) || 0,
-      }));
-      const total = categories.reduce((s, c) => s + c.total, 0);
-      return { total, categories };
-    }
-
-    const categories: ParsedBudgetCategory[] = [];
-    let sumCategories = 0;
-    for (const [key, val] of Object.entries(b)) {
-      if (key === 'total') continue;
-      const catObj = val as any;
-      const itemsSum = Object.values(catObj?.items || {}).reduce(
-        (s: number, v: any) => s + (Number(v) || 0),
-        0
-      );
-      const catTotal = typeof catObj === 'number' ? catObj : Number(catObj?.total) || itemsSum;
-      categories.push({ name: key, total: catTotal });
-      sumCategories += catTotal;
-    }
-    const total = Number((b as any).total) || sumCategories;
-    return { total, categories };
-  } catch {
-    return null;
-  }
-}
 
 function buildSixMonthKeys(yearNum: number, monthNum: number): string[] {
   const keys: string[] = [];
@@ -57,7 +17,7 @@ function buildSixMonthKeys(yearNum: number, monthNum: number): string[] {
       m += 12;
       y -= 1;
     }
-    keys.push(`${y}-${String(m).padStart(2, '0')}`);
+    keys.push(toMonthKey(y, m));
   }
   return keys;
 }
@@ -70,6 +30,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
   const monthNum = Number(url.searchParams.get('month')) || (now.getMonth() + 1);
   const year  = String(yearNum);
   const mm    = String(monthNum).padStart(2, '0');
+  const selectedKey = toMonthKey(yearNum, monthNum);
 
   if (!phone) throw error(400, 'phone required');
   await setupDB(db);
@@ -83,9 +44,10 @@ export const GET: RequestHandler = async ({ url, platform }) => {
       countThisMonth: 0,
       prevMonthTotal: 0,
       byCategory: [],
-      trend: monthKeys.map((m) => ({ month: m, total: 0 })),
+      trend: monthKeys.map((m) => ({ month: m, total: 0, budget: null })),
       recentExpenses: [],
       budget: null,
+      budgetSource: 'none',
     });
   }
 
@@ -94,7 +56,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
   const prevYear = String(prevYearNum);
   const prevMm   = String(prevMonthNum).padStart(2, '0');
 
-  const [summary, prevSummary, byCategory, trendRaw, recentExpenses, budgetRow] = await Promise.all([
+  const [summary, prevSummary, byCategory, trendRaw, recentExpenses, budgetRows] = await Promise.all([
     db.prepare(`
       SELECT COUNT(*) as count, COALESCE(SUM(amount), 0) as total
       FROM expenses
@@ -142,13 +104,42 @@ export const GET: RequestHandler = async ({ url, platform }) => {
     `).bind(user.id, mm, year).all(),
 
     db.prepare(`
-      SELECT id, value
+      SELECT id, rule_name, value
       FROM ai_rules
-      WHERE user_id = ? AND rule_name = 'budget'
+      WHERE user_id = ? AND (rule_name = 'budget' OR rule_name LIKE 'budget:%')
       ORDER BY updated_at DESC, id DESC
-      LIMIT 1
-    `).bind(user.id).first(),
+    `).bind(user.id).all(),
   ]);
+
+  let legacyBudget: ParsedBudget | null = null;
+  const monthlyBudgets = new Map<string, ParsedBudget>();
+
+  for (const row of (budgetRows.results ?? []) as any[]) {
+    const rName = String(row.rule_name || '');
+    if (rName === 'budget') {
+      if (!legacyBudget) legacyBudget = parseBudgetRule(row.value);
+      continue;
+    }
+    const mk = extractMonthKeyFromRule(rName);
+    if (mk && !monthlyBudgets.has(mk)) {
+      const parsed = parseBudgetRule(row.value);
+      if (parsed) monthlyBudgets.set(mk, parsed);
+    }
+  }
+
+  const hasAnyMonthly = monthlyBudgets.size > 0;
+
+  function resolveBudget(monthKey: string): {
+    budget: ParsedBudget | null;
+    source: 'monthly' | 'default' | 'none';
+  } {
+    const exact = monthlyBudgets.get(monthKey);
+    if (exact) return { budget: exact, source: 'monthly' };
+    if (!hasAnyMonthly && legacyBudget) return { budget: legacyBudget, source: 'default' };
+    return { budget: null, source: 'none' };
+  }
+
+  const selectedBudget = resolveBudget(selectedKey);
 
   const trendMap = new Map<string, number>();
   for (const row of (trendRaw.results ?? []) as any[]) {
@@ -157,6 +148,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
   const trend = monthKeys.map((month) => ({
     month,
     total: trendMap.get(month) ?? 0,
+    budget: resolveBudget(month).budget?.total ?? null,
   }));
 
   return json({
@@ -166,6 +158,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
     byCategory:     byCategory.results ?? [],
     trend,
     recentExpenses: recentExpenses.results ?? [],
-    budget:         parseBudgetRule(budgetRow?.value),
+    budget:         selectedBudget.budget,
+    budgetSource:   selectedBudget.source,
   });
 };

@@ -6,10 +6,10 @@
     getCategoryIcon,
     getCategoryColor,
     formatRM,
-    formatRMCompact,
     MONTH_NAMES,
     MONTH_SHORT,
   } from '$lib/categories';
+  import { toMonthKey } from '$lib/budget';
 
   $: phone = $page.params.phone;
 
@@ -27,6 +27,7 @@
   interface TrendPoint {
     month: string;
     total: number;
+    budget: number | null;
   }
 
   interface RecentExpense {
@@ -47,6 +48,7 @@
     trend: TrendPoint[];
     recentExpenses: RecentExpense[];
     budget: { total: number; categories: BudgetCategory[] } | null;
+    budgetSource: 'monthly' | 'default' | 'none';
   }
 
   interface CategoryComparison {
@@ -64,6 +66,7 @@
   let loading = true;
   let errorMsg = '';
   let hoveredTrendMonth: string | null = null;
+  let categoryFilter: 'all' | 'over' | 'unbudgeted' = 'all';
 
   const now = new Date();
   let selectedYear = now.getFullYear();
@@ -73,6 +76,7 @@
     if (!phone) return;
     loading = true;
     errorMsg = '';
+    categoryFilter = 'all';
     try {
       const res = await fetch(
         `/api/dashboard?phone=${encodeURIComponent(phone)}&year=${selectedYear}&month=${selectedMonth}`
@@ -155,7 +159,9 @@
     selectedYear > now.getFullYear() ||
     (selectedYear === now.getFullYear() && selectedMonth > now.getMonth() + 1);
   $: displayLabel = `${MONTH_NAMES[selectedMonth - 1]} ${selectedYear}`;
-  $: selectedKey = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+  $: shortLabel = `${MONTH_SHORT[selectedMonth - 1]} ${selectedYear}`;
+  $: selectedKey = toMonthKey(selectedYear, selectedMonth);
+  $: budgetPageHref = `/${phone}/budget?year=${selectedYear}&month=${selectedMonth}`;
 
   // Calendar pacing metrics
   $: daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
@@ -169,6 +175,7 @@
   $: prevTotal = data?.prevMonthTotal ?? 0;
   $: monthlyBudget = data?.budget?.total ?? 0;
   $: hasBudget = monthlyBudget > 0;
+  $: budgetSource = data?.budgetSource ?? 'none';
   $: budgetUsedPct = hasBudget ? (totalSpent / monthlyBudget) * 100 : 0;
   $: budgetRemaining = monthlyBudget - totalSpent;
   $: dailyAvg = elapsedDays > 0 ? totalSpent / elapsedDays : 0;
@@ -177,7 +184,7 @@
   $: momDeltaPct =
     prevTotal > 0 ? ((totalSpent - prevTotal) / prevTotal) * 100 : null;
 
-  // Merge category spend with monthly budget categories (case-insensitive)
+  // Merge category spend with selected month's budget categories (case-insensitive)
   $: categoryRows = (() => {
     if (!data) return [] as CategoryComparison[];
     const budgetMap = new Map<string, BudgetCategory>();
@@ -206,7 +213,7 @@
       });
     }
 
-    // Include budgeted categories with RM 0 spend so user sees full monthly budget status
+    // Include budgeted categories with RM 0 spend for the full monthly comparison
     for (const bc of data.budget?.categories ?? []) {
       const key = bc.name.trim().toLowerCase();
       if (!seenKeys.has(key) && bc.total > 0) {
@@ -226,17 +233,27 @@
     return rows;
   })();
 
+  $: overBudgetCount = categoryRows.filter((r) => r.overBy > 0).length;
+  $: unbudgetedCount = categoryRows.filter((r) => r.budget === null && r.spent > 0).length;
+  $: visibleCategoryRows = categoryRows.filter((r) => {
+    if (categoryFilter === 'over') return r.overBy > 0;
+    if (categoryFilter === 'unbudgeted') return r.budget === null && r.spent > 0;
+    return true;
+  });
   $: maxCategorySpend = categoryRows.reduce((m, r) => Math.max(m, r.spent), 0) || 1;
 
-  // Trend chart scaling
+  // Per-month 6-month trend scaling (each month compares against its own budget)
   $: trendPoints = data?.trend ?? [];
-  $: trendMaxRaw = trendPoints.reduce((m, t) => Math.max(m, Number(t.total) || 0), 0);
-  $: trendChartCeiling = Math.max(trendMaxRaw, hasBudget ? monthlyBudget : 0, 1);
+  $: trendChartCeiling =
+    trendPoints.reduce(
+      (m, t) => Math.max(m, Number(t.total) || 0, Number(t.budget) || 0),
+      0
+    ) || 1;
   $: activeTrendPoint =
     trendPoints.find((t) => t.month === (hoveredTrendMonth ?? selectedKey)) ??
     trendPoints[trendPoints.length - 1] ??
     null;
-  $: budgetLineBottomPct = hasBudget ? Math.min(100, (monthlyBudget / trendChartCeiling) * 100) : null;
+  $: anyTrendHasBudget = trendPoints.some((t) => t.budget !== null && t.budget > 0);
 </script>
 
 <svelte:head>
@@ -249,7 +266,7 @@
     <div>
       <h1 class="text-xl sm:text-2xl font-bold tracking-tight">Overview</h1>
       <p class="text-xs sm:text-sm mt-0.5" style="color: var(--muted)">
-        Monthly budget vs. actual spending
+        Monthly budget vs. monthly expenses
       </p>
     </div>
 
@@ -313,20 +330,27 @@
     </div>
   {:else if loading}
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-      <div class="lg:col-span-7 h-56 rounded-2xl animate-pulse" style="background: var(--surface);"></div>
-      <div class="lg:col-span-5 h-56 rounded-2xl animate-pulse" style="background: var(--surface);"></div>
+      <div class="lg:col-span-7 h-60 rounded-2xl animate-pulse" style="background: var(--surface);"></div>
+      <div class="lg:col-span-5 h-60 rounded-2xl animate-pulse" style="background: var(--surface);"></div>
     </div>
     <div class="h-64 rounded-2xl animate-pulse" style="background: var(--surface);"></div>
   {:else if data}
-    <!-- Top Grid: Hero Budget Card + 6-Month Trend -->
+    <!-- Top Grid: Hero Monthly Comparison + 6-Month Budget vs. Actual Trend -->
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-      <!-- Hero Monthly Summary & Budget Comparison -->
+      <!-- Hero Monthly Budget vs. Expenses Card -->
       <section class="lg:col-span-7 card p-5 sm:p-6 flex flex-col justify-between gap-5">
         <div>
-          <div class="flex items-center justify-between gap-2 mb-2">
-            <span class="text-xs font-semibold uppercase tracking-wider" style="color: var(--muted)">
-              {isFutureMonth ? 'Planned Spending' : 'Monthly Spending'}
-            </span>
+          <div class="flex items-center justify-between gap-2 mb-3">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wider" style="color: var(--muted)">
+                {isFutureMonth ? 'Planned vs. Budget' : 'Budget vs. Expenses'}
+              </span>
+              {#if budgetSource === 'default'}
+                <span class="text-[10px] px-2 py-0.5 rounded-full font-medium" style="background: var(--surface2); color: var(--muted);">
+                  Default budget
+                </span>
+              {/if}
+            </div>
 
             {#if isFutureMonth}
               <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full" style="background: var(--warn-soft); color: var(--warn);">
@@ -346,31 +370,51 @@
                   On track
                 </span>
               {/if}
-            {:else}
-              <a
-                href="/{phone}/budget"
-                class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full transition-opacity hover:opacity-80"
-                style="background: var(--surface2); color: var(--text-secondary); border: 1px solid var(--border);"
-              >
-                Set monthly budget →
-              </a>
             {/if}
           </div>
 
-          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <p class="text-3xl sm:text-4xl font-bold mono tracking-tight" style="color: var(--text)">
-              {formatRM(totalSpent)}
-            </p>
-            {#if hasBudget}
-              <span class="text-sm mono" style="color: var(--muted)">
-                / {formatRM(monthlyBudget)}
-              </span>
-            {/if}
-          </div>
-
-          <!-- Monthly Budget Progress Bar -->
           {#if hasBudget}
-            <div class="mt-4 space-y-2">
+            <!-- Side-by-side Spent vs Budget vs Variance -->
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 items-end">
+              <div class="col-span-2 sm:col-span-1">
+                <p class="text-[11px] font-medium" style="color: var(--muted)">Spent</p>
+                <p class="text-2xl sm:text-3xl font-bold mono tracking-tight mt-0.5" style="color: var(--text)">
+                  {formatRM(totalSpent)}
+                </p>
+              </div>
+
+              <div>
+                <div class="flex items-center gap-1.5">
+                  <p class="text-[11px] font-medium" style="color: var(--muted)">{shortLabel} Budget</p>
+                  <a
+                    href={budgetPageHref}
+                    title="Edit {displayLabel} budget"
+                    class="text-[11px] font-semibold hover:opacity-80"
+                    style="color: var(--accent-bright);"
+                  >
+                    Edit
+                  </a>
+                </div>
+                <p class="text-lg sm:text-xl font-bold mono tracking-tight mt-0.5" style="color: var(--text-secondary)">
+                  {formatRM(monthlyBudget)}
+                </p>
+              </div>
+
+              <div>
+                <p class="text-[11px] font-medium" style="color: var(--muted)">
+                  {budgetRemaining >= 0 ? 'Remaining' : 'Over Budget'}
+                </p>
+                <p
+                  class="text-lg sm:text-xl font-bold mono tracking-tight mt-0.5"
+                  style="color: {budgetRemaining >= 0 ? 'var(--accent-bright)' : 'var(--danger)'}"
+                >
+                  {formatRM(Math.abs(budgetRemaining))}
+                </p>
+              </div>
+            </div>
+
+            <!-- Progress Bar -->
+            <div class="mt-4 space-y-1.5">
               <div class="relative h-2.5 rounded-full overflow-hidden" style="background: var(--surface3);">
                 <div
                   class="h-full rounded-full transition-all duration-500"
@@ -380,25 +424,45 @@
                   <div
                     title="Today: day {now.getDate()} of {daysInMonth}"
                     class="absolute top-0 bottom-0 w-0.5"
-                    style="left: {monthPacePct.toFixed(1)}%; background: rgba(255,255,255,0.55);"
+                    style="left: {monthPacePct.toFixed(1)}%; background: rgba(255,255,255,0.6);"
                   ></div>
                 {/if}
               </div>
 
               <div class="flex items-center justify-between text-xs">
                 <span class="mono font-medium" style="color: {statusColor(budgetUsedPct)}">
-                  {budgetUsedPct.toFixed(0)}% used
+                  {budgetUsedPct.toFixed(1)}% of {shortLabel} budget used
                 </span>
-                {#if budgetRemaining >= 0}
-                  <span class="mono" style="color: var(--text-secondary)">
-                    {formatRM(budgetRemaining)} left
-                  </span>
-                {:else}
-                  <span class="mono font-medium" style="color: var(--danger)">
-                    {formatRM(Math.abs(budgetRemaining))} over
+                {#if monthPacePct !== null}
+                  <span class="text-[11px]" style="color: var(--muted)">
+                    Day {now.getDate()} of {daysInMonth}
                   </span>
                 {/if}
               </div>
+            </div>
+          {:else}
+            <!-- No Budget Set For Selected Month -->
+            <div>
+              <p class="text-[11px] font-medium" style="color: var(--muted)">Spent in {displayLabel}</p>
+              <p class="text-3xl sm:text-4xl font-bold mono tracking-tight mt-0.5" style="color: var(--text)">
+                {formatRM(totalSpent)}
+              </p>
+            </div>
+
+            <div
+              class="mt-4 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 border"
+              style="background: var(--surface2); border-color: var(--border);"
+            >
+              <p class="text-xs" style="color: var(--text-secondary)">
+                No budget configured for <strong>{displayLabel}</strong>.
+              </p>
+              <a
+                href={budgetPageHref}
+                class="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg transition-opacity hover:opacity-90"
+                style="background: var(--accent); color: #052e16;"
+              >
+                Set {shortLabel} →
+              </a>
             </div>
           {/if}
         </div>
@@ -449,48 +513,64 @@
         </div>
       </section>
 
-      <!-- 6-Month Trend Card -->
+      <!-- 6-Month Budget vs. Actual Trend Card -->
       <section class="lg:col-span-5 card p-5 sm:p-6 flex flex-col justify-between gap-4">
         <div class="flex items-start justify-between gap-2">
           <div>
             <h2 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--muted)">
-              6-Month Trend
+              6-Month Comparison
             </h2>
             {#if activeTrendPoint}
-              <p class="text-lg font-bold mono mt-1" style="color: var(--text)">
-                {formatRM(activeTrendPoint.total)}
-              </p>
+              <div class="flex flex-wrap items-baseline gap-x-2 mt-1">
+                <p class="text-lg font-bold mono" style="color: var(--text)">
+                  {formatRM(activeTrendPoint.total)}
+                </p>
+                {#if activeTrendPoint.budget && activeTrendPoint.budget > 0}
+                  <span class="text-xs mono" style="color: var(--muted)">
+                    / {formatRM(activeTrendPoint.budget)}
+                  </span>
+                {/if}
+              </div>
               <p class="text-[11px]" style="color: var(--muted)">
                 {fmtMonthKey(activeTrendPoint.month)}
-                {#if hasBudget}
-                  · {activeTrendPoint.total > monthlyBudget ? 'over budget' : 'within budget'}
+                {#if activeTrendPoint.budget && activeTrendPoint.budget > 0}
+                  {#if activeTrendPoint.total > activeTrendPoint.budget}
+                    · <span style="color: var(--danger)">over by {formatRM(activeTrendPoint.total - activeTrendPoint.budget)}</span>
+                  {:else}
+                    · <span style="color: var(--accent-bright)">{formatRM(activeTrendPoint.budget - activeTrendPoint.total)} under</span>
+                  {/if}
+                {:else}
+                  · no budget set
                 {/if}
               </p>
             {/if}
           </div>
 
-          {#if hasBudget}
-            <span class="text-[11px] mono px-2 py-0.5 rounded-md" style="background: var(--surface2); color: var(--muted); border: 1px solid var(--border);">
-              Goal {formatRMCompact(monthlyBudget)}
-            </span>
+          {#if anyTrendHasBudget}
+            <div class="flex items-center gap-2.5 text-[10px] shrink-0 pt-0.5" style="color: var(--muted)">
+              <span class="inline-flex items-center gap-1">
+                <span class="w-2 h-2 rounded-sm" style="background: var(--accent);"></span>
+                Spent
+              </span>
+              <span class="inline-flex items-center gap-1">
+                <span class="w-2 h-2 rounded-sm border" style="background: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.28);"></span>
+                Budget
+              </span>
+            </div>
           {/if}
         </div>
 
-        <!-- Bar Chart -->
-        <div class="relative pt-4">
-          <div class="relative h-32 flex items-end gap-2">
-            {#if budgetLineBottomPct !== null}
-              <div
-                class="pointer-events-none absolute left-0 right-0 border-t border-dashed z-10"
-                style="bottom: {budgetLineBottomPct.toFixed(1)}%; border-color: rgba(255,255,255,0.22);"
-              ></div>
-            {/if}
-
+        <!-- Paired / Overlaid Bar Chart (each month vs its own monthly budget) -->
+        <div class="pt-2">
+          <div class="h-36 flex items-end gap-2">
             {#each trendPoints as pt}
               {@const isSelected = pt.month === selectedKey}
               {@const isHovered = pt.month === hoveredTrendMonth}
-              {@const barPct = Math.max(pt.total > 0 ? 6 : 2, (pt.total / trendChartCeiling) * 100)}
-              {@const isOver = hasBudget && pt.total > monthlyBudget}
+              {@const hasPtBudget = pt.budget !== null && pt.budget > 0}
+              {@const spendPct = Math.max(pt.total > 0 ? 6 : 2, (pt.total / trendChartCeiling) * 100)}
+              {@const budgetPct = hasPtBudget ? Math.max(6, ((pt.budget ?? 0) / trendChartCeiling) * 100) : 0}
+              {@const isOver = hasPtBudget && pt.total > (pt.budget ?? 0)}
+              {@const isNear = hasPtBudget && !isOver && pt.total / (pt.budget ?? 1) >= 0.8}
               <button
                 type="button"
                 on:mouseenter={() => (hoveredTrendMonth = pt.month)}
@@ -498,22 +578,43 @@
                 on:focus={() => (hoveredTrendMonth = pt.month)}
                 on:blur={() => (hoveredTrendMonth = null)}
                 on:click={() => jumpToMonthKey(pt.month)}
-                aria-label="Jump to {fmtMonthKey(pt.month)}: {formatRM(pt.total)}"
-                class="flex-1 h-full flex flex-col justify-end items-center gap-1.5 group cursor-pointer focus:outline-none"
+                aria-label="Jump to {fmtMonthKey(pt.month)}: spent {formatRM(pt.total)}{hasPtBudget ? `, budget ${formatRM(pt.budget)}` : ''}"
+                class="flex-1 h-full flex flex-col justify-end items-center gap-1.5 cursor-pointer focus:outline-none"
               >
-                <div class="w-full flex-1 flex items-end">
+                <div class="relative w-full flex-1 flex items-end justify-center">
+                  <!-- Month-specific Budget Backdrop Bar -->
+                  {#if hasPtBudget}
+                    <div
+                      class="absolute bottom-0 left-0 right-0 rounded-t-lg border border-dashed transition-all duration-300"
+                      style="
+                        height: {budgetPct.toFixed(1)}%;
+                        background: rgba(255, 255, 255, 0.04);
+                        border-color: {isSelected || isHovered ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.16)'};
+                      "
+                    ></div>
+                  {/if}
+
+                  <!-- Actual Spend Foreground Bar -->
                   <div
-                    class="w-full rounded-t-lg transition-all duration-300"
+                    class="relative z-10 rounded-t-md transition-all duration-300"
                     style="
-                      height: {barPct.toFixed(1)}%;
-                      background: {isOver ? 'var(--danger)' : isSelected || isHovered ? 'var(--accent)' : 'var(--surface3)'};
-                      opacity: {isOver ? (isSelected || isHovered ? 1 : 0.72) : 1};
+                      width: {hasPtBudget ? '64%' : '100%'};
+                      height: {spendPct.toFixed(1)}%;
+                      background: {isOver
+                        ? 'var(--danger)'
+                        : isNear
+                          ? 'var(--warn)'
+                          : isSelected || isHovered
+                            ? 'var(--accent)'
+                            : 'rgba(16, 185, 129, 0.55)'};
+                      opacity: {isSelected || isHovered ? 1 : 0.85};
                     "
                   ></div>
                 </div>
+
                 <span
                   class="text-[11px] mono transition-colors"
-                  style="color: {isSelected ? 'var(--accent-bright)' : 'var(--muted)'}; font-weight: {isSelected ? 600 : 400};"
+                  style="color: {isSelected ? 'var(--accent-bright)' : 'var(--muted)'}; font-weight: {isSelected ? 700 : 400};"
                 >
                   {MONTH_SHORT[Number(pt.month.slice(5)) - 1] ?? pt.month.slice(5)}
                 </span>
@@ -526,26 +627,67 @@
 
     <!-- Category Budget vs. Actual Breakdown -->
     <section class="card p-5 sm:p-6">
-      <div class="flex items-center justify-between gap-2 mb-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
         <div>
           <h2 class="text-sm font-bold tracking-tight">
-            {hasBudget ? 'Monthly Budget vs. Category Spend' : 'Spending by Category'}
+            {hasBudget ? `${shortLabel} Budget vs. Category Spend` : 'Spending by Category'}
           </h2>
           <p class="text-xs mt-0.5" style="color: var(--muted)">
             Tap any category to view its expenses
           </p>
         </div>
 
-        <a
-          href="/{phone}/budget"
-          class="text-xs font-semibold transition-colors hover:opacity-80"
-          style="color: var(--accent-bright);"
-        >
-          {hasBudget ? 'Edit budget →' : 'Set budget →'}
-        </a>
+        <div class="flex flex-wrap items-center gap-2">
+          {#if hasBudget && (overBudgetCount > 0 || unbudgetedCount > 0)}
+            <div class="inline-flex items-center gap-1 p-0.5 rounded-lg" style="background: var(--surface2); border: 1px solid var(--border);">
+              <button
+                type="button"
+                on:click={() => (categoryFilter = 'all')}
+                class="px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors"
+                style={categoryFilter === 'all'
+                  ? 'background: var(--surface3); color: var(--text);'
+                  : 'color: var(--muted);'}
+              >
+                All ({categoryRows.length})
+              </button>
+              {#if overBudgetCount > 0}
+                <button
+                  type="button"
+                  on:click={() => (categoryFilter = 'over')}
+                  class="px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors"
+                  style={categoryFilter === 'over'
+                    ? 'background: var(--danger-soft); color: var(--danger);'
+                    : 'color: var(--muted);'}
+                >
+                  Over ({overBudgetCount})
+                </button>
+              {/if}
+              {#if unbudgetedCount > 0}
+                <button
+                  type="button"
+                  on:click={() => (categoryFilter = 'unbudgeted')}
+                  class="px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors"
+                  style={categoryFilter === 'unbudgeted'
+                    ? 'background: var(--warn-soft); color: var(--warn);'
+                    : 'color: var(--muted);'}
+                >
+                  Unbudgeted ({unbudgetedCount})
+                </button>
+              {/if}
+            </div>
+          {/if}
+
+          <a
+            href={budgetPageHref}
+            class="text-xs font-semibold transition-colors hover:opacity-80"
+            style="color: var(--accent-bright);"
+          >
+            {hasBudget ? `Edit ${shortLabel} budget →` : `Set ${shortLabel} budget →`}
+          </a>
+        </div>
       </div>
 
-      {#if categoryRows.length === 0}
+      {#if visibleCategoryRows.length === 0}
         <div class="py-10 text-center">
           <p class="text-sm font-medium" style="color: var(--text-secondary)">
             No expenses recorded for {displayLabel}
@@ -556,7 +698,7 @@
         </div>
       {:else}
         <div class="divide-y" style="border-color: var(--border);">
-          {#each categoryRows as row, i}
+          {#each visibleCategoryRows as row, i}
             {@const barWidth =
               row.pctBudget !== null
                 ? Math.min(100, row.pctBudget)
@@ -608,7 +750,7 @@
                   {#if row.budget !== null}
                     {#if row.overBy > 0}
                       <p class="text-[11px] mono font-medium" style="color: var(--danger)">
-                        Over by {formatRM(row.overBy)}
+                        Over by {formatRM(row.overBy)} ({(row.pctBudget ?? 0).toFixed(0)}%)
                       </p>
                     {:else}
                       <p class="text-[11px] mono" style="color: var(--muted)">
@@ -616,7 +758,7 @@
                       </p>
                     {/if}
                   {:else}
-                    <p class="text-[11px]" style="color: var(--muted)">Unbudgeted</p>
+                    <p class="text-[11px]" style="color: var(--warn)">Not in {shortLabel} budget</p>
                   {/if}
                 </div>
               </div>
