@@ -1,16 +1,38 @@
 <script lang="ts">
   import '../app.css';
   import { goto } from '$app/navigation';
+  import { page } from '$app/stores';
+  import { onMount } from 'svelte';
+
+  const STORAGE_KEY = 'my_spending_phone';
 
   let phone = '';
   let err = '';
+  let checking = true;
 
-  function login() {
-    const cleaned = phone.replace(/\D/g, '');
-    if (cleaned.length < 10 || cleaned.length > 12) {
-      err = 'Enter a valid phone number (10–12 digits)';
+  onMount(() => {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    const isSwitch = $page.url.searchParams.get('switch') === '1';
+
+    if (saved && !isSwitch) {
+      goto(`/${saved}/dashboard`, { replaceState: true });
       return;
     }
+
+    if (saved) {
+      phone = saved;
+    }
+    checking = false;
+  });
+
+  function login() {
+    err = '';
+    const cleaned = phone.replace(/\D/g, '');
+    if (cleaned.length < 10 || cleaned.length > 12) {
+      err = 'Enter a valid phone number (10–12 digits).';
+      return;
+    }
+    localStorage.setItem(STORAGE_KEY, cleaned);
     goto(`/${cleaned}/dashboard`);
   }
 
@@ -19,67 +41,68 @@
   }
 </script>
 
-<div class="min-h-dvh flex flex-col items-center justify-center px-6 relative overflow-hidden" style="background: var(--bg)">
-  <!-- Background grid -->
-  <div class="absolute inset-0 opacity-[0.03]"
-    style="background-image: linear-gradient(var(--accent) 1px, transparent 1px), linear-gradient(90deg, var(--accent) 1px, transparent 1px); background-size: 40px 40px;">
-  </div>
+<svelte:head>
+  <title>My Spending — Sign In</title>
+</svelte:head>
 
-  <!-- Glow orb -->
-  <div class="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 rounded-full opacity-10"
-    style="background: radial-gradient(circle, var(--accent), transparent 70%); filter: blur(40px);">
-  </div>
-
-  <div class="relative z-10 w-full max-w-sm">
-    <!-- Logo -->
-    <div class="mb-10 text-center">
-      <div class="inline-flex items-center gap-3 mb-3">
-        <div class="w-10 h-10 rounded-xl flex items-center justify-center text-xl"
-          style="background: linear-gradient(135deg, var(--accent), var(--accent2))">
-          ¥
-        </div>
-        <span class="text-2xl font-bold tracking-tight">Aysha</span>
-      </div>
-      <p class="text-sm" style="color: var(--muted)">Personal spending tracker</p>
-    </div>
-
-    <!-- Card -->
-    <div class="rounded-2xl p-8 border" style="background: var(--surface); border-color: var(--border)">
-      <h1 class="text-xl font-semibold mb-1">Welcome back</h1>
-      <p class="text-sm mb-6" style="color: var(--muted)">Enter your phone number to continue</p>
-
-      <div class="space-y-4">
-        <div>
-          <label class="block text-xs font-medium mb-2 tracking-wide uppercase" style="color: var(--muted)">
-            Phone Number
-          </label>
-          <input
-            type="tel"
-            bind:value={phone}
-            on:keydown={handleKey}
-            placeholder="e.g. 60123456789"
-            class="w-full px-4 py-3 rounded-xl text-base outline-none transition-all mono"
-            style="background: var(--surface2); border: 1px solid var(--border); color: var(--text);"
-            
-            
-          />
-          {#if err}
-            <p class="mt-2 text-xs" style="color: var(--accent2)">{err}</p>
-          {/if}
-        </div>
-
-        <button
-          on:click={login}
-          class="w-full py-3 rounded-xl font-semibold text-sm transition-all active:scale-95"
-          style="background: linear-gradient(135deg, var(--accent), #8b5cf6); color: white;"
+<div class="min-h-dvh flex flex-col items-center justify-center px-5 py-10">
+  {#if !checking}
+    <div class="w-full max-w-sm">
+      <!-- Brand -->
+      <div class="mb-8 text-center">
+        <div
+          class="mx-auto mb-3.5 w-12 h-12 rounded-2xl flex items-center justify-center font-bold mono text-sm tracking-tight"
+          style="background: var(--accent-soft); color: var(--accent-bright); border: 1px solid var(--accent-border)"
         >
-          Enter Dashboard →
-        </button>
+          RM
+        </div>
+        <h1 class="text-2xl font-bold tracking-tight" style="color: var(--text)">My Spending</h1>
+        <p class="text-sm mt-1" style="color: var(--muted)">Monthly expenses & budget overview</p>
       </div>
 
-      <p class="mt-5 text-xs text-center" style="color: var(--muted)">
-        No account needed — your number is your identity
-      </p>
+      <!-- Entry card -->
+      <div class="card p-6 sm:p-7">
+        <div class="space-y-4">
+          <div>
+            <label
+              for="phone-input"
+              class="block text-xs font-semibold uppercase tracking-wider mb-2"
+              style="color: var(--text-secondary)"
+            >
+              Phone Number
+            </label>
+            <input
+              id="phone-input"
+              type="tel"
+              inputmode="numeric"
+              autocomplete="tel"
+              bind:value={phone}
+              on:keydown={handleKey}
+              placeholder="e.g. 60123456789"
+              class="input-control mono text-base py-3"
+            />
+            {#if err}
+              <p class="mt-2 text-xs font-medium" style="color: var(--danger)">{err}</p>
+            {/if}
+          </div>
+
+          <button
+            id="enter-dashboard-btn"
+            on:click={login}
+            class="w-full py-3 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98]"
+            style="background: var(--accent); color: #052e16;"
+          >
+            <span>Open Dashboard</span>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>
+            </svg>
+          </button>
+        </div>
+
+        <p class="mt-5 text-xs text-center" style="color: var(--muted)">
+          Saved locally on this device for instant access next time.
+        </p>
+      </div>
     </div>
-  </div>
+  {/if}
 </div>

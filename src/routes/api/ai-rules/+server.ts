@@ -13,23 +13,27 @@ export const GET: RequestHandler = async ({ url, platform }) => {
   const user = await userByPhone(db, phone);
   if (!user) return json([]);
 
-  let sql = 'SELECT * FROM ai_rules WHERE user_id = ?';
+  let sql = `SELECT * FROM ai_rules WHERE user_id = ? AND rule_name != 'personality'`;
   const args: any[] = [user.id];
 
-  if (rule_name) { sql += ' AND rule_name = ?'; args.push(rule_name); }
+  if (rule_name) {
+    sql += ' AND rule_name = ?';
+    args.push(rule_name);
+  }
   sql += ' ORDER BY created_at DESC';
 
   const res = await db.prepare(sql).bind(...args).all();
-  return json(res.results);
+  return json(res.results ?? []);
 };
 
-/*
 export const POST: RequestHandler = async ({ request, platform }) => {
   const db   = platform?.env?.DB;
   const body = await request.json();
   const { phone, rule_name, value } = body;
 
-  if (!phone || !rule_name || !value) throw error(400, 'phone, rule_name and value required');
+  if (!phone || !rule_name || !value) {
+    throw error(400, 'phone, rule_name and value required');
+  }
   await setupDB(db);
 
   const user = await ensureUser(db, phone);
@@ -39,4 +43,3 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
   return json({ success: true, id: res.meta.last_row_id }, { status: 201 });
 };
-*/
